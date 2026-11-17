@@ -764,8 +764,15 @@ async def api_upload_dataset(file: UploadFile = File(...), product: str = "", st
                 raise HTTPException(400, f"第 {i+2} 行 JSON 解析失败：{e}")
             if not r.get("input"):
                 raise HTTPException(400, f"第 {i+2} 行缺少 input")
-            cases.append({"id": r.get("id") or f"c{i+1}", "stratum": r.get("stratum", ""),
-                          "input": inp, "gold": gold})
+            case = {"id": r.get("id") or f"c{i+1}", "stratum": r.get("stratum", ""),
+                    "input": inp, "gold": gold}
+            for field in ("tools", "expect"):
+                if r.get(field):
+                    try:
+                        case[field] = json.loads(r[field])
+                    except (ValueError, TypeError):
+                        raise HTTPException(400, f"第 {i+2} 行 {field} JSON 解析失败") from None
+            cases.append(case)
         doc = {"dataset": name, "version": "1.0", "n_cases": len(cases), "cases": cases}
     else:
         try:
@@ -1141,6 +1148,12 @@ def resolve_prompt_fn(product, stage, Sc=None, pid=None):
 
 # ─────────────────────────── 运行 ───────────────────────────
 def build_target(cfg: dict) -> HttpTarget | None:
+    if cfg and cfg.get("driver", "http") != "http":
+        from src.drivers import build_driver
+        try:
+            return build_driver(cfg)
+        except (ValueError, TypeError):
+            raise HTTPException(400, "驱动配置无效：检查 driver、URL、model、command、tools 与限制") from None
     if not cfg or not cfg.get("url"):
         return None
     from urllib.parse import urlsplit
@@ -1188,9 +1201,15 @@ def _target_secrets(target) -> tuple:
     if target is None:
         return ()
     out: list[str] = []
+    if getattr(target, "kind", None) == "command":
+        out.extend(x for x in target.config.get("command", [])[1:] if len(x) >= 4)
     for v in (target.headers or {}).values():
         if v:
-            out.append(str(v))
+            value = str(v)
+            out.append(value)
+            parts = value.split(None, 1)
+            if len(parts) == 2 and parts[0].lower() == "bearer" and parts[1]:
+                out.append(parts[1])
     tmpl = target.body_template
 
     def looks_like_token(s: str) -> bool:
@@ -1362,7 +1381,7 @@ def api_start_run(body: dict = Body(...)):
 
     # 目标：自己的产品接口 或 模型
     target = build_target(body.get("target"))
-    is_http = target is not None
+    is_http = isinstance(target, HttpTarget)
 
     pid = body.get("prompt_id")
     if standalone and not pid:
@@ -1416,7 +1435,7 @@ def api_start_run(body: dict = Body(...)):
                         "limit": body.get("limit")}
 
     request_key = (body.get("api_key") or "").strip()
-    if not is_http and not mock and not request_key:
+    if target is None and not mock and not request_key:
         raise HTTPException(400, "还没有配置模型 API Key。请在浏览器本地配置中填写，或勾「本地仿真」，或改为测你自己的产品接口。")
     if is_http:
         if not body.get("target", {}).get("response_path"):

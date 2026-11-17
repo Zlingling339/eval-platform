@@ -492,7 +492,7 @@ function setView(v){
 }
 document.getElementById('nav').addEventListener('click', e=>{
   const b = e.target.closest('button');
-  if(b){ S.cur = null; setView(b.dataset.v); }
+  if(b){ S.cur = null; location.hash = b.dataset.v; setView(b.dataset.v); }
 });
 
 /* ─────────── 评测集 ─────────── */
@@ -924,7 +924,7 @@ async function viewRun(path){
   v.innerHTML = `
     ${!modelKeyReady && path==='model' ? `<div class="warn">浏览器尚未保存被测模型 API Key。可先在「模型与API配置」给 target 保存本地 Key、或在「设置」页填写，也可勾选「本地仿真」先验链路。</div>` : ''}
     <h2>评测路径<span class="c">${path==='model'?'模型':path==='agent'?'Agent':'产品界面'}</span></h2>
-    <div class="note">${path==='model'?'通过模型 API 评测 Prompt 与模型输出。':'通过 HTTP 接口评测 Agent 的输入与最终输出；工具轨迹和多轮过程需后端支持。'}</div>
+    <div class="note">${path==='model'?'通过模型 API 评测 Prompt 与模型输出。':'选择 HTTP、OpenAI 兼容模型或可信本机命令进行 Agent 评测。'}</div>
     <label>执行目标</label>
     <select id="rTarget"><option value="model" ${path==='model'?'selected':''}>模型 API</option><option value="http" ${path!=='model'?'selected':''}>HTTP 接口（仅输出评测）</option></select>
 
@@ -943,6 +943,21 @@ async function viewRun(path){
       <div class="note" id="modelAddrNote">模型 API 地址：${esc(mc0.base_url || '未设置')}。实际连通性要在运行或探测时才知道，「有 Key」不等于「能连通」。</div>
     </div>
 
+    <div id="agentDriverBox" style="display:none">
+      <label>Agent 驱动</label><select id="agentDriver"><option value="http">HTTP 接口</option><option value="openai_chat">OpenAI 兼容 Chat</option><option value="command">本机命令</option></select>
+      <div id="agentChatBox" style="display:none">
+        <div class="row"><div><label>Chat Completions 地址（完整 URL）</label><input id="agentChatUrl" placeholder="https://api.example.com/v1/chat/completions"></div><div><label>API Key（可选，仅本次使用）</label><input id="agentChatKey" type="password" autocomplete="off" placeholder="留空则使用已保存的模型 Key"></div></div>
+      <div class="note">地址留空使用所选模型配置的地址（必要时追加 /chat/completions）；Key 会随请求发送给评测服务，请仅在可信连接中使用。</div>
+      <label>工具定义 JSON（可选）</label><textarea id="agentTools" placeholder='[{"type":"function","function":{"name":"lookup","parameters":{"type":"object","properties":{}}}}]'></textarea>
+        <div class="note">填写 OpenAI tools 格式的 JSON 数组；留空表示不提供驱动工具。工具只来自用例 case.tools（优先）或此处配置，不从评分期望生成。推荐选择评分器 <code>tool_declaration_rule</code>，根据用例 expect 中的 required_tools、allowed_tools、max_tool_calls、required_args、expected_args 评测声明的工具选择和参数，可得 pass 或 fail。模型声明的工具不会执行，轨迹标记 not_executed；tool_call_rule 和 trajectory_rule 在此情况下返回 review，组合评分不会证明工具实际执行。当前仅发送单条 prompt，不自动重放多轮。</div>
+      </div>
+      <div id="agentCommandBox" style="display:none">
+        <div class="warn">危险：命令可在评测服务所在机器执行任意本机代码，并非沙箱；仅可信管理员可配置。不要输入不可信命令或参数。</div>
+        <label>命令 JSON 字符串数组</label><textarea id="agentCommand" placeholder='["/usr/bin/python3", "agent.py"]'></textarea>
+        <div class="note">非空数组，首项为可执行程序；不经 shell。用例 input 以 JSON 送入 stdin，stdout 必须输出包含 output 的 JSON 对象，可含 trace。</div>
+        <div class="row"><div><label>超时（秒）</label><input id="agentTimeout" type="number" min="0.001" max="300" step="any" value="30"></div><div><label>输出上限（字节，1024–10485760）</label><input id="agentMaxOutput" type="number" min="1024" max="10485760" value="1048576"></div></div>
+      </div>
+    </div>
     <div id="httpBox" style="display:none">
       <div class="row">
         <div><label>你的接口地址</label><input id="tUrl" value="${esc(productCfg().url)}" placeholder="http://localhost:5000/api/advise"></div>
@@ -975,7 +990,7 @@ async function viewRun(path){
       <div><label>环节</label><select id="rStage"></select></div>
     </div>
 
-    <label>评分器</label><select id="rGrader"><option value="">使用环节默认评分器</option>${graders.map(g=>`<option value="${esc(gKey(g))}">${esc(gLabel(g)===gKey(g) ? gKey(g) : gLabel(g)+' · '+gKey(g))}</option>`).join('')}<option value="tool_call_rule+trajectory_rule">工具轨迹组合 · tool_call_rule+trajectory_rule</option>
+    <label>评分器</label><select id="rGrader"><option value="">使用环节默认评分器</option>${graders.map(g=>`<option value="${esc(gKey(g))}">${esc(gLabel(g)===gKey(g) ? gKey(g) : gLabel(g)+' · '+gKey(g))}</option>`).join('')}${graders.some(g=>gKey(g)==='tool_declaration_rule') ? '' : '<option value="tool_declaration_rule">工具声明选择与参数 · tool_declaration_rule</option>'}<option value="tool_call_rule+trajectory_rule">工具轨迹组合 · tool_call_rule+trajectory_rule</option>
     <option value="__custom__">自定义评分器名称或组合</option></select>
     <input id="rGraderCustom" placeholder="如 tool_call_rule+trajectory_rule" style="display:none;margin-top:8px">
     <div class="note">${graders.length
@@ -1062,14 +1077,20 @@ async function viewRun(path){
       if (scope.value === 'standalone_agent') target.value = 'http';
       target.disabled = scope.value.indexOf('standalone') === 0;   // 独立模式下目标由方式决定，别让人改岔
     }
-    const isHttp = target.value === 'http';
+    const agent = scope && scope.value === 'standalone_agent';
+    const driver = document.getElementById('agentDriver').value;
+    document.getElementById('agentDriverBox').style.display = agent ? 'block' : 'none';
+    document.getElementById('agentChatBox').style.display = agent && driver === 'openai_chat' ? 'block' : 'none';
+    document.getElementById('agentCommandBox').style.display = agent && driver === 'command' ? 'block' : 'none';
+    const isHttp = target.value === 'http' && (!agent || driver === 'http');
     document.getElementById('httpBox').style.display = isHttp ? 'block' : 'none';
-    document.getElementById('modelBox').style.display = isHttp ? 'none' : 'block';
+    document.getElementById('modelBox').style.display = (!agent && !isHttp) || (agent && driver === 'openai_chat') ? 'block' : 'none';
     document.getElementById('mockRow').style.display = 'block';
     document.getElementById('rDual').style.display = isHttp ? 'inline-block' : 'none';
     document.getElementById('dualHint').style.display = isHttp ? 'block' : 'none';
   };
   document.getElementById('rTarget').onchange = tog;
+  document.getElementById('agentDriver').onchange = tog;
   const scopeSel = document.getElementById('rScope');
   if (scopeSel) scopeSel.onchange = tog;
   tog();
@@ -1137,6 +1158,7 @@ async function viewRun(path){
 
   document.getElementById('tProbe').onclick = async ()=>{
     const out = document.getElementById('probeOut');
+    if (val('rScope') === 'standalone_agent' && val('agentDriver') !== 'http') return out.innerHTML = '<div class="warn">该驱动不支持 HTTP 接口探测，请直接运行评测。</div>';
     let t; try { t = tgt(); } catch(e){ return out.innerHTML = `<div class="warn">${esc(e.message)}</div>`; }
     if(!t.url) return out.innerHTML = '<div class="warn">请先填接口地址</div>';
     out.innerHTML = '<p class="empty">正在请求…</p>';
@@ -1241,7 +1263,36 @@ async function viewRun(path){
       payload.scope = scopeVal; delete payload.product; delete payload.stage;
     }
     const mock = document.getElementById('rMock').checked;
-    if(isHttp && !mock){
+    const driver = isAgentStandalone ? val('agentDriver') : 'http';
+    if (isAgentStandalone && !mock && driver !== 'http') {
+      try {
+        if (driver === 'openai_chat') {
+          const cfg = runModelCfg();
+          const model = val('rModel').trim();
+          const explicitUrl = val('agentChatUrl').trim();
+          const rawUrl = (explicitUrl || cfg.base_url || '').trim().replace(/\/+$/, '');
+          if (!model || !rawUrl) throw new Error('请填写模型名称和 Chat API 地址。');
+          const u = new URL(rawUrl);
+          if (!['http:', 'https:'].includes(u.protocol) || u.username || u.password || u.search || u.hash) throw new Error('模型 API 地址须为不含账号密码、查询参数或片段的 HTTP(S) URL。');
+          const url = explicitUrl || /\/chat\/completions$/.test(u.pathname) ? rawUrl : rawUrl + '/chat/completions';
+          const toolsText = val('agentTools').trim();
+          const target = {driver, url, model, api_key: val('agentChatKey') || cfg.api_key || ''};
+          if (toolsText) {
+            let tools; try { tools = JSON.parse(toolsText); } catch(e) { throw new Error('工具定义不是合法 JSON。'); }
+            if (!Array.isArray(tools) || !tools.every(t => t && t.type === 'function' && t.function && typeof t.function.name === 'string' && t.function.name.trim() && t.function.parameters && typeof t.function.parameters === 'object' && !Array.isArray(t.function.parameters))) throw new Error('工具定义须为 OpenAI tools 数组，每项包含 type:function、function.name 和 parameters 对象。');
+            target.tools = tools;
+          }
+          payload.target = target;
+        } else if (driver === 'command') {
+          let command; try { command = JSON.parse(val('agentCommand')); } catch(e) { throw new Error('命令必须是合法的 JSON 字符串数组。'); }
+          if (!Array.isArray(command) || !command.length || !command.every(x => typeof x === 'string' && x.length > 0 && !x.includes('\u0000')) || !command[0].trim()) throw new Error('命令须为非空 JSON 字符串数组，各项不能为空或包含空字符。');
+          const timeout = Number(val('agentTimeout')), maxOutput = Number(val('agentMaxOutput'));
+          if (!Number.isFinite(timeout) || timeout <= 0 || timeout > 300 || !Number.isInteger(maxOutput) || maxOutput < 1024 || maxOutput > 10485760) throw new Error('超时须大于 0 且不超过 300 秒；输出上限须为 1024–10485760 的整数。');
+          payload.target = {driver, command, timeout, max_output_bytes:maxOutput};
+        } else throw new Error('未知 Agent 驱动。');
+        payload.mock = false;
+      } catch(e) { return say(`<div class="warn">${esc(e.message)}</div>`); }
+    }else if(isHttp && !mock){
       let t; try { t = tgt(); } catch(e){ return say(`<div class="warn">${esc(e.message)}</div>`); }
       if(!t.url) return say('<div class="warn">请先填接口地址（被测 Agent 或产品的 HTTP 接口）</div>');
       payload.target = t; payload.mock = false;
@@ -1262,13 +1313,21 @@ async function viewRun(path){
         const j = await api('/api/jobs/'+job_id);
         if(j.status==='running'){
           document.getElementById('rMsg').innerHTML = `<p class="empty">运行中… ${j.elapsed}s</p>`;
-        }else if(j.status==='error'){
+        }else if(j.status==='error' || j.status==='failed'){
           clearInterval(S.poll);
           document.getElementById('rMsg').innerHTML = `<div class="warn">失败：${esc(j.error)}</div>`;
-        }else{
+        }else if(j.status==='done'){
           clearInterval(S.poll);
+          let boundary = '';
+          try {
+            const detail = await api('/api/runs/'+encodeURIComponent(j.run_id));
+            const mode = detail.meta && detail.meta.mode;
+            if (mode === 'openai_chat') boundary = '<div class="note">执行边界：本次只记录模型声明的工具调用，工具未执行（not_executed）。声明评分通过不代表实际执行成功；依赖执行或轨迹证据的指标需复核。</div>';
+            else if (mode === 'command') boundary = '<div class="note">执行边界：命令在服务端运行，非沙箱；轨迹来自命令返回，评分不等于对第三方操作的独立验证。</div>';
+            else if (mode === 'mock') boundary = '<div class="note">执行边界：本次为本地仿真或回放，不代表真实执行能力。</div>';
+          } catch(e) { boundary = '<div class="note">未能读取运行详情，无法确认执行模式；请查看完整报表。</div>'; }
           document.getElementById('rMsg').innerHTML = `<div class="warn" style="border-left-color:var(--ok)">
-            完成，判定 <b>${esc(j.verdict)}</b>。<a href="/api/runs/${j.run_id}/report" target="_blank">在新窗口打开完整报表</a></div>`;
+            完成，判定 <b>${esc(j.verdict)}</b>。<a href="/api/runs/${encodeURIComponent(j.run_id)}/report" target="_blank" rel="noopener">在新窗口打开完整报表</a> · <button class="ghost mini" onclick="location.hash='runs';setView('runs')">查看运行记录与报告</button></div>${boundary}`;
           document.getElementById('rOut').innerHTML =
             `<h2>报表<span class="c">${esc(j.run_id)}</span></h2><iframe src="/api/runs/${j.run_id}/report"></iframe>`;
         }
@@ -2074,7 +2133,7 @@ async function viewSettings(){
     }catch(e){ msg.textContent = '保存失败：' + e.message; }
   };
   document.getElementById('skClear').onclick = ()=>{
-    try { localStorage.removeItem(CFG_KEY); viewSettings(); refreshStat(); } catch(e){ document.getElementById('skMsg').textContent = '清除失败：' + e.message; }
+    try { clearCfg(); viewSettings(); refreshStat(); } catch(e){ document.getElementById('skMsg').textContent = '清除失败：' + e.message; }
   };
 }
 
@@ -2089,7 +2148,7 @@ async function refreshStat(){
   await refreshStat();
   const [h, arg] = location.hash.replace('#','').split('/');
   if(h === 'run' && arg) S.cur = decodeURIComponent(arg);   // #run/<id> 可直接深链到某次运行
-  setView(['overview','ledger','datasets','prompts','run','versions','adapter','models','settings','modelRun','agentRun','uiRun'].includes(h) ? h : 'overview');
+  setView(['overview','ledger','datasets','prompts','run','runs','compare','versions','adapter','models','settings','modelRun','agentRun','uiRun'].includes(h) ? h : 'overview');
 })();
 </script>
 </body></html>

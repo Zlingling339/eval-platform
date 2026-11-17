@@ -185,14 +185,19 @@ def apply_graders(spec: str, case, output, stage) -> dict:
         return {"metrics": {}, "verdict": "review", "fatal": [], "note": "缺少有效轨迹，无法评测"}
     if not names:
         raise KeyError("环节没有配置 grader")
+    def invoke(name):
+        if isinstance(trace, dict) and trace.get("execution_status") == "not_executed" and name in {"trajectory_rule", "trajectory_judge", "tool_call_rule", "tool_call_judge"}:
+            return {"metrics": {}, "verdict": "review", "fatal": [], "note": "模型仅声明工具调用，未执行，无法评测执行轨迹"}
+        return get_grader(name)(case, output, stage)
+
     if len(names) == 1:
-        return get_grader(names[0])(case, output, stage)
+        return invoke(names[0])
 
     metrics, fatals, notes = {}, [], []
     worst, worst_by = "pass", ""
     for n in names:
         try:
-            g = get_grader(n)(case, output, stage)
+            g = invoke(n)
         except Exception as e:
             notes.append(f"{n} 执行失败：{e}")
             g = {"metrics": {}, "verdict": "review", "fatal": [], "note": f"执行失败 {e}"}
@@ -363,6 +368,11 @@ def _one_case(c, model, mock, prompt_fn, mock_reply_fn, target):
     """
     turns = c.get("turns") or []
     if target is not None:
+        from src.drivers import Driver, call_driver
+        if isinstance(target, Driver):
+            out, lat, trace = call_driver(target, c, prompt_fn(c))
+            transcript = json.dumps(trace, ensure_ascii=False)[:4000] if target.kind == "openai_chat" else ""
+            return out, transcript, lat, 0, 0.0, trace
         body = c.get("input", {})
         out, lat, trace = call_http(target, body, include_trace=True)
         return out, json.dumps(body, ensure_ascii=False)[:3000], lat, 0, 0.0, trace
@@ -439,9 +449,10 @@ def run_stage(product_cfg: dict, stage: StageConfig, model="", limit=None,
     cases = ds["cases"][:limit] if limit else ds["cases"]
     repeat = max(1, int(repeat or 1))
     run_id = f"{product_cfg['product']}-{stage.id}-{time.strftime('%Y%m%d-%H%M%S')}-{hashlib.md5(str(time.time()).encode()).hexdigest()[:4]}"
+    target_kind = getattr(target, "kind", "http") if target is not None else ("mock" if mock else "live")
     save_run(con, id=run_id, product=product_cfg["product"], stage=stage.id,
-             dataset=redact(stage.dataset), model=redact("http" if target is not None else ("mock" if mock else model)),
-             mode=("mock" if mock else ("http" if target is not None else "live")), started_at=time.strftime("%Y-%m-%d %H:%M:%S"),
+             dataset=redact(stage.dataset), model=redact(target_kind if target is not None else ("mock" if mock else model)),
+             mode=target_kind, started_at=time.strftime("%Y-%m-%d %H:%M:%S"),
              finished_at="", n_cases=len(cases), cost=0.0)
 
     grader_spec = stage.grader  # 可能是 "a+b" 组合
